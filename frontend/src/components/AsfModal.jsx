@@ -23,6 +23,9 @@ export function AsfModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
+  const isManager = currentUser?.isManager === true || currentUser?.role === 'manager';
+  const isReadOnly = !isManager;
+
   // Initialisation à l'ouverture
   useEffect(() => {
     if (isOpen) {
@@ -72,6 +75,7 @@ export function AsfModal({
   const salaryDelta = Number((calculatedAsfSalary - planningSalary).toFixed(2));
 
   const handleCopyPlanningHours = () => {
+    if (isReadOnly) return;
     setAsfHours(String(planningHours));
   };
 
@@ -83,6 +87,10 @@ export function AsfModal({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isReadOnly) {
+      setErrorMsg('Mode lecture seule : seules les manageuses peuvent enregistrer une déclaration ASF.');
+      return;
+    }
     if (isNaN(parsedAsfHours) || parsedAsfHours < 0) {
       setErrorMsg('Veuillez saisir un nombre d\'heures valide (positif ou nul).');
       return;
@@ -105,7 +113,11 @@ export function AsfModal({
         notes: notes.trim()
       };
 
-      await onSaveAsf(payload);
+      const res = await onSaveAsf(payload);
+      if (res && res.success === false) {
+        setErrorMsg(res.error || 'Erreur lors de la sauvegarde de la déclaration ASF.');
+        return;
+      }
       setSuccessMsg(`Déclaration ASF enregistrée avec succès pour ${currentMonitor?.name} !`);
       setTimeout(() => {
         onClose();
@@ -118,12 +130,16 @@ export function AsfModal({
   };
 
   const handleDelete = async () => {
-    if (!existingAsf?.id) return;
+    if (isReadOnly || !existingAsf?.id) return;
     if (confirm(`Voulez-vous supprimer la déclaration ASF de ${currentMonitor?.name} pour le mois ${selectedMonth} ?`)) {
       try {
         setSaving(true);
         if (onDeleteAsf) {
-          await onDeleteAsf(existingAsf.id);
+          const res = await onDeleteAsf(existingAsf.id);
+          if (res && res.success === false) {
+            setErrorMsg(res.error || 'Erreur lors de la suppression.');
+            return;
+          }
         }
         setSuccessMsg('Déclaration ASF supprimée.');
         setTimeout(() => onClose(), 600);
@@ -166,7 +182,14 @@ export function AsfModal({
 
         {/* Form Body */}
         <form onSubmit={handleSubmit} className="p-5 sm:p-6 space-y-4">
-          
+
+          {isReadOnly && (
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-800 font-semibold flex items-center space-x-2">
+              <ShieldCheck className="w-4 h-4 shrink-0 text-blue-600" />
+              <span>Consultation en lecture seule : seules les manageuses peuvent créer, modifier ou supprimer une déclaration ASF.</span>
+            </div>
+          )}
+
           {errorMsg && (
             <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-semibold flex items-center space-x-2">
               <AlertCircle className="w-4 h-4 shrink-0 text-red-600" />
@@ -233,14 +256,16 @@ export function AsfModal({
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={handleCopyPlanningHours}
-              className="text-[11px] font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 mt-1 cursor-pointer hover:underline"
-            >
-              <Sparkles className="w-3 h-3 text-blue-500" />
-              <span>Copier les heures du planning ({planningHours}h)</span>
-            </button>
+            {!isReadOnly && (
+              <button
+                type="button"
+                onClick={handleCopyPlanningHours}
+                className="text-[11px] font-bold text-blue-600 hover:text-blue-800 flex items-center gap-1 mt-1 cursor-pointer hover:underline"
+              >
+                <Sparkles className="w-3 h-3 text-blue-500" />
+                <span>Copier les heures du planning ({planningHours}h)</span>
+              </button>
+            )}
           </div>
 
           {/* Saisie des Vraies Heures ASF */}
@@ -255,10 +280,15 @@ export function AsfModal({
                 min="0"
                 value={asfHours}
                 onChange={(e) => setAsfHours(e.target.value)}
+                disabled={isReadOnly}
                 required
-                className="w-full bg-white border-2 border-blue-500/80 rounded-2xl px-4 py-2.5 text-base font-extrabold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                className={`w-full border-2 rounded-2xl px-4 py-2.5 text-base font-extrabold text-slate-900 focus:outline-hidden ${
+                  isReadOnly
+                    ? 'bg-slate-100 border-slate-200 cursor-not-allowed opacity-90'
+                    : 'bg-white border-blue-500/80 focus:ring-2 focus:ring-blue-600 focus:border-blue-600'
+                }`}
                 placeholder="ex: 18.5"
-                autoFocus
+                autoFocus={!isReadOnly}
               />
               <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400">
                 heures
@@ -305,7 +335,10 @@ export function AsfModal({
               <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
-                className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-blue-500 cursor-pointer"
+                disabled={isReadOnly}
+                className={`w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 focus:outline-hidden ${
+                  isReadOnly ? 'bg-slate-100 cursor-not-allowed opacity-90' : 'bg-white focus:ring-2 focus:ring-blue-500 cursor-pointer'
+                }`}
               >
                 <option value="declared">🟢 Transmis aux RH (Déclaré)</option>
                 <option value="draft">🟡 Brouillon / En attente</option>
@@ -321,8 +354,11 @@ export function AsfModal({
                 type="text"
                 value={declaredBy}
                 onChange={(e) => setDeclaredBy(e.target.value)}
+                disabled={isReadOnly}
                 placeholder="Virginie ou Kristell"
-                className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                className={`w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-800 focus:outline-hidden ${
+                  isReadOnly ? 'bg-slate-100 cursor-not-allowed opacity-90' : 'bg-white focus:ring-2 focus:ring-blue-500'
+                }`}
               />
             </div>
           </div>
@@ -336,15 +372,18 @@ export function AsfModal({
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
+              disabled={isReadOnly}
               placeholder="ex: Régularisation permanence du 04/09 comprise..."
-              className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+              className={`w-full border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-800 focus:outline-hidden ${
+                isReadOnly ? 'bg-slate-100 cursor-not-allowed opacity-90' : 'bg-white focus:ring-2 focus:ring-blue-500'
+              }`}
             />
           </div>
 
           {/* Actions Buttons */}
           <div className="flex items-center justify-between pt-3 border-t border-slate-100">
             <div>
-              {existingAsf && (
+              {!isReadOnly && existingAsf && (
                 <button
                   type="button"
                   onClick={handleDelete}
@@ -364,17 +403,19 @@ export function AsfModal({
                 disabled={saving}
                 className="px-4 py-2 text-xs font-semibold text-slate-600 hover:text-slate-900 rounded-xl transition-colors cursor-pointer"
               >
-                Annuler
+                {isReadOnly ? 'Fermer' : 'Annuler'}
               </button>
 
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-4 sm:px-5 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-95 rounded-xl shadow-xs shadow-blue-500/20 transition-all cursor-pointer flex items-center gap-1.5"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>{saving ? 'Enregistrement...' : 'Valider & Déclarer aux RH'}</span>
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-4 sm:px-5 py-2.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-95 rounded-xl shadow-xs shadow-blue-500/20 transition-all cursor-pointer flex items-center gap-1.5"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>{saving ? 'Enregistrement...' : 'Valider & Déclarer aux RH'}</span>
+                </button>
+              )}
             </div>
           </div>
 

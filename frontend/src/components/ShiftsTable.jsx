@@ -146,7 +146,7 @@ export function ShiftsTable({
           </div>
         </div>
 
-        {currentUser?.role === 'manager' && onOpenAsfModal && (
+        {(currentUser?.isManager || currentUser?.role === 'manager') && onOpenAsfModal && (
           <button
             onClick={() => onOpenAsfModal(filterMonitorId !== 'ALL' ? filterMonitorId : undefined)}
             className="flex items-center space-x-1.5 px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold rounded-xl border border-blue-200 text-xs transition-colors cursor-pointer"

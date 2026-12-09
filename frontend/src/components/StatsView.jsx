@@ -354,7 +354,7 @@ export function StatsView({
                     <th className="p-3.5">Vrai Salaire Brut RH</th>
                     <th className="p-3.5">Écart Constaté</th>
                     <th className="p-3.5">Statut Déclaration</th>
-                    {currentUser?.role === 'manager' && onOpenAsfModal && (
+                    {(currentUser?.isManager || currentUser?.role === 'manager') && onOpenAsfModal && (
                       <th className="p-3.5 pr-5 text-right">Action</th>
                     )}
                   </tr>
@@ -404,7 +404,7 @@ export function StatsView({
                             </span>
                           )}
                         </td>
-                        {currentUser?.role === 'manager' && onOpenAsfModal && (
+                        {(currentUser?.isManager || currentUser?.role === 'manager') && onOpenAsfModal && (
                           <td className="p-3.5 pr-5 text-right">
                             <button
                               onClick={() => onOpenAsfModal(m.monitorId)}
@@ -425,7 +425,7 @@ export function StatsView({
                     <td className="p-3.5 text-slate-800 font-extrabold">{formatCurrency(stats.totalCdiBudget)}</td>
                     <td className="p-3.5 text-emerald-800 font-extrabold">{stats.formattedTotalAsfHours || stats.formattedTotalCdiHours}</td>
                     <td className="p-3.5 text-emerald-600 font-extrabold">{formatCurrency(stats.totalAsfBudget || stats.totalCdiBudget)}</td>
-                    <td colSpan={currentUser?.role === 'manager' && onOpenAsfModal ? 3 : 2}></td>
+                    <td colSpan={(currentUser?.isManager || currentUser?.role === 'manager') && onOpenAsfModal ? 3 : 2}></td>
                   </tr>
                 </tfoot>
               </table>

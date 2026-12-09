@@ -15,11 +15,11 @@ export function LoginView({ onLoginSuccess }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
 
-  // Charger la liste des utilisateurs depuis Supabase / API / Local
+  // Charger la liste des profils publics via l'Edge Function cdi-auth
   const fetchUsers = async () => {
     setLoadingUsers(true);
     try {
-      const list = await authService.getUsers();
+      const list = await authService.getProfiles();
       if (list && list.length > 0) {
         setUsers(list);
       } else {

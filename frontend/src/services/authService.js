@@ -1,4 +1,3 @@
-import { normalizeName, hashPassword } from '../utils/authUtils';
 import { getSupabase } from './supabaseClient';
 
 const LOCAL_STORAGE_KEY_SESSION = 'cdi_auth_session';
@@ -13,7 +12,7 @@ export const DEFAULT_BASE_USERS = [
     avatar: '👩‍🏫',
     color: '#DB2777',
     hourlyRate: 9.55,
-    passwordHash: null,
+    hasPassword: false,
     createdAt: '2026-09-01T00:00:00.000Z'
   },
   {
@@ -25,7 +24,7 @@ export const DEFAULT_BASE_USERS = [
     avatar: '👩‍🏫',
     color: '#D97706',
     hourlyRate: 9.55,
-    passwordHash: null,
+    hasPassword: false,
     createdAt: '2026-09-01T00:00:00.000Z'
   },
   {
@@ -39,7 +38,7 @@ export const DEFAULT_BASE_USERS = [
     bgLight: '#EFF6FF',
     border: '#93C5FD',
     hourlyRate: 9.55,
-    passwordHash: null,
+    hasPassword: false,
     createdAt: '2026-09-01T00:00:00.000Z'
   },
   {
@@ -53,54 +52,84 @@ export const DEFAULT_BASE_USERS = [
     bgLight: '#ECFDF5',
     border: '#6EE7B7',
     hourlyRate: 9.55,
-    passwordHash: null,
+    hasPassword: false,
     createdAt: '2026-09-01T00:00:00.000Z'
   }
 ];
 
-function mapUserFromSupabase(row) {
-  if (!row) return null;
-  const isManager = row.role === 'manager';
-  const canViewManagement = isManager || row.can_view_management === true || row.name === 'Noah' || row.id === 'moniteur-1';
-  const canManage = isManager;
-  return {
-    id: row.id,
-    name: row.name,
-    role: row.role || 'monitor',
-    isManager,
-    canManage,
-    canViewManagement,
-    avatar: row.avatar || (isManager ? '👩‍🏫' : '👨‍🎓'),
-    color: row.color || '#2563EB',
-    hourlyRate: row.hourly_rate !== undefined ? Number(row.hourly_rate) : 9.55,
-    hasPassword: Boolean(row.password_hash),
-    passwordHash: row.password_hash,
-    createdAt: row.created_at
-  };
-}
-
 function sanitizeUser(u) {
   if (!u) return null;
-  const isManager = u.role === 'manager';
+  const isManager = u.role === 'manager' || u.isManager === true;
   const canViewManagement = isManager || u.canViewManagement === true || u.name === 'Noah' || u.id === 'moniteur-1';
-  const canManage = isManager;
+  const canManage = isManager || u.canManage === true;
   return {
     id: u.id,
     name: u.name,
-    role: u.role || 'monitor',
+    role: u.role || (isManager ? 'manager' : 'monitor'),
     isManager,
     canManage,
     canViewManagement,
     avatar: u.avatar || (isManager ? '👩‍🏫' : '👨‍🎓'),
     color: u.color || '#2563EB',
     hourlyRate: u.hourlyRate !== undefined ? Number(u.hourlyRate) : 9.55,
-    hasPassword: Boolean(u.passwordHash || u.hasPassword),
+    hasPassword: Boolean(u.hasPassword),
     createdAt: u.createdAt
   };
 }
 
+async function invokeAuthFunction(body) {
+  const supabase = getSupabase();
+  if (!supabase) {
+    return { success: false, error: 'Supabase non connecté.' };
+  }
+
+  try {
+    const { data, error } = await supabase.functions.invoke('cdi-auth', { body });
+
+    if (error) {
+      let errorPayload = null;
+      const status = error.context?.status;
+
+      try {
+        if (error.context && typeof error.context.clone === 'function') {
+          errorPayload = await error.context.clone().json();
+        } else if (error.context && typeof error.context.json === 'function') {
+          errorPayload = await error.context.json();
+        } else if (error.context && typeof error.context.text === 'function') {
+          const text = await error.context.text();
+          errorPayload = JSON.parse(text);
+        }
+      } catch (_) {
+        // Ignore JSON parse failures on non-JSON error responses
+      }
+
+      if (errorPayload && typeof errorPayload === 'object') {
+        return {
+          success: false,
+          status,
+          ...errorPayload,
+          error: errorPayload.error || errorPayload.message || error.message || 'Erreur lors de la requête.'
+        };
+      }
+
+      return {
+        success: false,
+        status,
+        error: error.message || 'Erreur lors de l\'appel au service d\'authentification.'
+      };
+    }
+
+    return data || { success: false, error: 'Réponse vide du service d\'authentification.' };
+  } catch (err) {
+    return {
+      success: false,
+      error: err?.message || 'Erreur réseau lors de l\'authentification.'
+    };
+  }
+}
+
 export const authService = {
-  // Session utilisateur
+  // Session utilisateur locale (cache UI)
   getCurrentUser() {
     try {
       const raw = localStorage.getItem(LOCAL_STORAGE_KEY_SESSION);
@@ -119,82 +148,120 @@ export const authService = {
     }
   },
 
-  logout() {
+  async logout() {
     localStorage.removeItem(LOCAL_STORAGE_KEY_SESSION);
-  },
-
-  // 1. Récupérer la liste des utilisateurs depuis Supabase
-  async getUsers() {
     const supabase = getSupabase();
     if (supabase) {
       try {
-        const { data, error } = await supabase
-          .from('users')
-          .select('*')
-          .order('created_at', { ascending: true });
-
-        if (!error && data && data.length > 0) {
-          return data.map(mapUserFromSupabase).map(sanitizeUser);
-        } else if (!error && (!data || data.length === 0)) {
-          // Auto-seed Supabase si la table est vide
-          for (const u of DEFAULT_BASE_USERS) {
-            await supabase.from('users').insert({
-              id: u.id,
-              name: u.name,
-              normalized_name: normalizeName(u.name),
-              role: u.role,
-              avatar: u.avatar,
-              color: u.color,
-              hourly_rate: u.hourlyRate
-            });
-          }
-          return DEFAULT_BASE_USERS.map(sanitizeUser);
-        }
-      } catch (e) {
-        console.error('Erreur Supabase getUsers:', e);
+        await supabase.auth.signOut();
+      } catch (err) {
+        console.error('Erreur Supabase signOut:', err);
       }
     }
+  },
 
+  // Restaurer et valider la session JWT Supabase au démarrage
+  async restoreSession() {
+    const supabase = getSupabase();
+    if (!supabase) {
+      return this.getCurrentUser();
+    }
+
+    try {
+      const { data: { session }, error } = await supabase.auth.getSession();
+      if (error || !session) {
+        localStorage.removeItem(LOCAL_STORAGE_KEY_SESSION);
+        return null;
+      }
+
+      const res = await invokeAuthFunction({ action: 'me' });
+      if (res.success && res.user) {
+        const sanitized = sanitizeUser(res.user);
+        this.setCurrentUser(sanitized);
+        return sanitized;
+      }
+
+      // Si le token JWT est refusé côté serveur (401/403/404), purger la session
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        localStorage.removeItem(LOCAL_STORAGE_KEY_SESSION);
+        await supabase.auth.signOut().catch(() => {});
+        return null;
+      }
+
+      // En cas d'erreur réseau temporaire, conserver le profil en cache
+      return this.getCurrentUser();
+    } catch (err) {
+      console.error('Erreur restoreSession:', err);
+      return this.getCurrentUser();
+    }
+  },
+
+  // 1a. Récupérer les profils publics pour l'écran de connexion (sans hourlyRate ni password_hash)
+  async getProfiles() {
+    const supabase = getSupabase();
+    if (!supabase) {
+      return DEFAULT_BASE_USERS.map(sanitizeUser);
+    }
+
+    const res = await invokeAuthFunction({ action: 'list-profiles' });
+    if (res.success && Array.isArray(res.users)) {
+      return res.users.map(sanitizeUser);
+    }
+
+    console.error('Erreur Edge Function list-profiles:', res.error);
     return DEFAULT_BASE_USERS.map(sanitizeUser);
+  },
+
+  // 1b. Récupérer la liste complète des utilisateurs (si session active) ou les profils publics
+  async getUsers() {
+    const supabase = getSupabase();
+    if (!supabase) {
+      return DEFAULT_BASE_USERS.map(sanitizeUser);
+    }
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        const res = await invokeAuthFunction({ action: 'list-users' });
+        if (res.success && Array.isArray(res.users)) {
+          return res.users.map(sanitizeUser);
+        }
+      }
+    } catch (err) {
+      console.error('Erreur getUsers:', err);
+    }
+
+    return await this.getProfiles();
   },
 
   // 2. Vérifier un utilisateur (1ère connexion vs mot de passe existant)
   async checkUser(name) {
     if (!name) return { success: false, error: 'Veuillez sélectionner un profil.' };
 
-    const norm = normalizeName(name);
     const supabase = getSupabase();
-
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('users')
-          .select('*')
-          .eq('normalized_name', norm)
-          .maybeSingle();
-
-        if (!error && data) {
-          const user = mapUserFromSupabase(data);
-          return {
-            success: true,
-            user: sanitizeUser(user),
-            isFirstLogin: !data.password_hash
-          };
-        }
-      } catch (err) {
-        console.error('Erreur Supabase checkUser:', err);
+    if (!supabase) {
+      const fallback = DEFAULT_BASE_USERS.find(
+        u => u.name.trim().toLowerCase() === name.trim().toLowerCase()
+      );
+      if (fallback) {
+        return { success: true, user: sanitizeUser(fallback), isFirstLogin: true };
       }
+      return { success: false, error: `Profil « ${name} » non trouvé.` };
     }
 
-    const fallback = DEFAULT_BASE_USERS.find(u => normalizeName(u.name) === norm);
-    if (fallback) {
-      return { success: true, user: sanitizeUser(fallback), isFirstLogin: true };
+    const res = await invokeAuthFunction({ action: 'check-user', name });
+    if (res.success && res.user) {
+      return {
+        success: true,
+        user: sanitizeUser(res.user),
+        isFirstLogin: Boolean(res.isFirstLogin)
+      };
     }
 
-    return { success: false, error: `Profil « ${name} » non trouvé.` };
+    return { success: false, error: res.error || `Profil « ${name} » non trouvé.` };
   },
 
-  // 3. Première connexion : création du mot de passe
+  // 3. Première connexion : création du mot de passe + ouverture session JWT
   async setupPassword(name, password) {
     if (!name || !password) {
       return { success: false, error: 'Prénom et mot de passe requis.' };
@@ -203,189 +270,141 @@ export const authService = {
       return { success: false, error: 'Le mot de passe doit comporter au moins 4 caractères.' };
     }
 
-    const norm = normalizeName(name);
-    const hashedPassword = await hashPassword(password);
     const supabase = getSupabase();
+    if (!supabase) {
+      return { success: false, error: 'Supabase non connecté.' };
+    }
 
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('users')
-          .update({ password_hash: hashedPassword, updated_at: new Date().toISOString() })
-          .eq('normalized_name', norm)
-          .select()
-          .maybeSingle();
+    const res = await invokeAuthFunction({ action: 'setup-password', name, password });
+    if (!res.success) {
+      return { success: false, error: res.error || 'Impossible d\'enregistrer le mot de passe.' };
+    }
 
-        if (!error && data) {
-          const user = mapUserFromSupabase(data);
-          const sanitized = sanitizeUser(user);
-          this.setCurrentUser(sanitized);
-          return { success: true, user: sanitized, message: 'Mot de passe créé avec succès !' };
-        } else if (error) {
-          console.error('Erreur update password Supabase:', error);
-        }
-      } catch (err) {
-        console.error('Erreur Supabase setupPassword:', err);
+    if (res.session) {
+      const { error: sessionError } = await supabase.auth.setSession(res.session);
+      if (sessionError) {
+        return { success: false, error: sessionError.message || 'Impossible d\'initialiser la session JWT.' };
       }
     }
 
-    return { success: false, error: 'Impossible d\'enregistrer le mot de passe sur Supabase.' };
+    if (res.user) {
+      const sanitized = sanitizeUser(res.user);
+      this.setCurrentUser(sanitized);
+      return {
+        success: true,
+        user: sanitized,
+        message: res.message || 'Mot de passe créé avec succès !'
+      };
+    }
+
+    return { success: false, error: 'Réponse utilisateur invalide.' };
   },
 
-  // 4. Connexion standard avec mot de passe
+  // 4. Connexion standard avec mot de passe + ouverture session JWT
   async login(name, password) {
     if (!name || !password) {
       return { success: false, error: 'Prénom et mot de passe requis.' };
     }
 
-    const norm = normalizeName(name);
-    const hashedPassword = await hashPassword(password);
     const supabase = getSupabase();
+    if (!supabase) {
+      return { success: false, error: 'Supabase non connecté.' };
+    }
 
-    if (supabase) {
-      try {
-        const { data, error } = await supabase
-          .from('users')
-          .select('*')
-          .eq('normalized_name', norm)
-          .maybeSingle();
+    const res = await invokeAuthFunction({ action: 'login', name, password });
+    if (!res.success) {
+      return {
+        success: false,
+        isFirstLogin: Boolean(res.isFirstLogin),
+        error: res.error || 'Connexion échouée.'
+      };
+    }
 
-        if (!error && data) {
-          if (!data.password_hash) {
-            return {
-              success: false,
-              isFirstLogin: true,
-              error: 'Première connexion détectée : vous devez créer un mot de passe.'
-            };
-          }
-          if (data.password_hash !== hashedPassword) {
-            return { success: false, error: 'Mot de passe incorrect.' };
-          }
-
-          const sanitized = sanitizeUser(mapUserFromSupabase(data));
-          this.setCurrentUser(sanitized);
-          return { success: true, user: sanitized };
-        }
-      } catch (err) {
-        console.error('Erreur Supabase login:', err);
+    if (res.session) {
+      const { error: sessionError } = await supabase.auth.setSession(res.session);
+      if (sessionError) {
+        return { success: false, error: sessionError.message || 'Impossible d\'initialiser la session JWT.' };
       }
     }
 
-    return { success: false, error: 'Connexion échouée sur Supabase.' };
+    if (res.user) {
+      const sanitized = sanitizeUser(res.user);
+      this.setCurrentUser(sanitized);
+      return { success: true, user: sanitized };
+    }
+
+    return { success: false, error: 'Réponse utilisateur invalide.' };
   },
 
-  // 5. Créer un nouveau membre (Manageuses & Noah)
+  // 5. Créer un nouveau membre (Manageuses uniquement côté serveur)
   async createUser(userData) {
-    const norm = normalizeName(userData.name);
     const isManagerRole = userData.role === 'manager';
-    const newId = isManagerRole ? `user-${Date.now()}` : `moniteur-${Date.now()}`;
-    const supabase = getSupabase();
+    const payload = {
+      name: userData.name?.trim(),
+      role: isManagerRole ? 'manager' : 'monitor',
+      hourlyRate: Number(userData.hourlyRate) || 9.55,
+      color: userData.color || '#2563EB',
+      avatar: userData.avatar || (isManagerRole ? '👩‍🏫' : '👨‍🎓')
+    };
 
-    if (supabase) {
-      try {
-        const userRow = {
-          id: newId,
-          name: userData.name.trim(),
-          normalized_name: norm,
-          role: isManagerRole ? 'manager' : 'monitor',
-          avatar: userData.avatar || (isManagerRole ? '👩‍🏫' : '👨‍🎓'),
-          color: userData.color || '#2563EB',
-          hourly_rate: Number(userData.hourlyRate) || 9.55,
-          password_hash: null,
-          created_at: new Date().toISOString()
-        };
-
-        const { data, error } = await supabase.from('users').insert(userRow).select().maybeSingle();
-
-        if (!error && data) {
-          // Si c'est un moniteur, on l'ajoute aussi à la table monitors
-          if (!isManagerRole) {
-            await supabase.from('monitors').insert({
-              id: userRow.id,
-              name: userRow.name,
-              color: userRow.color,
-              bg_light: '#EFF6FF',
-              border: '#93C5FD',
-              hourly_rate: userRow.hourly_rate,
-              avatar: userRow.avatar
-            });
-          }
-
-          return {
-            success: true,
-            user: sanitizeUser(mapUserFromSupabase(data)),
-            message: `Le profil « ${userData.name.trim()} » a été ajouté avec succès !`
-          };
-        } else if (error) {
-          return { success: false, error: error.message };
-        }
-      } catch (err) {
-        return { success: false, error: err.message };
-      }
+    const res = await invokeAuthFunction({ action: 'create-user', userData: payload });
+    if (res.success && res.user) {
+      return {
+        success: true,
+        user: sanitizeUser(res.user),
+        message: res.message || `Le profil « ${payload.name} » a été ajouté avec succès !`
+      };
     }
 
-    return { success: false, error: 'Supabase non connecté.' };
+    return { success: false, error: res.error || 'Erreur lors de la création de l\'utilisateur.' };
   },
 
-  // 6. Modifier un utilisateur
+  // 6. Modifier un utilisateur (Manageuses ou auto-édition couleur/avatar pour moniteur)
   async updateUser(id, userData) {
-    const supabase = getSupabase();
-    if (supabase) {
-      try {
-        const updateData = {};
-        if (userData.name) {
-          updateData.name = userData.name.trim();
-          updateData.normalized_name = normalizeName(userData.name);
-        }
-        if (userData.role) updateData.role = userData.role;
-        if (userData.hourlyRate !== undefined) updateData.hourly_rate = Number(userData.hourlyRate);
-        if (userData.color) updateData.color = userData.color;
-        if (userData.avatar) updateData.avatar = userData.avatar;
-        if (userData.resetPassword) updateData.password_hash = null;
-        updateData.updated_at = new Date().toISOString();
-
-        const { data, error } = await supabase.from('users').update(updateData).eq('id', id).select().maybeSingle();
-
-        if (!error && data) {
-          // Mettre à jour aussi dans monitors si présent
-          await supabase.from('monitors').update({
-            ...(userData.name && { name: userData.name.trim() }),
-            ...(userData.color && { color: userData.color }),
-            ...(userData.avatar && { avatar: userData.avatar }),
-            ...(userData.hourlyRate !== undefined && { hourly_rate: Number(userData.hourlyRate) })
-          }).eq('id', id);
-
-          return { success: true, user: sanitizeUser(mapUserFromSupabase(data)) };
-        }
-      } catch (err) {
-        console.error('Erreur Supabase updateUser:', err);
-      }
+    if (userData?.resetPassword) {
+      return await this.resetPassword(id);
     }
 
-    return { success: false, error: 'Erreur mise à jour utilisateur.' };
+    const cleanData = {};
+    if (userData.name !== undefined) cleanData.name = userData.name.trim();
+    if (userData.role !== undefined) cleanData.role = userData.role;
+    if (userData.hourlyRate !== undefined) cleanData.hourlyRate = Number(userData.hourlyRate);
+    if (userData.color !== undefined) cleanData.color = userData.color;
+    if (userData.avatar !== undefined) cleanData.avatar = userData.avatar;
+
+    const res = await invokeAuthFunction({
+      action: 'update-user',
+      id,
+      userData: cleanData
+    });
+
+    if (res.success && res.user) {
+      const sanitized = sanitizeUser(res.user);
+      const current = this.getCurrentUser();
+      if (current && current.id === id) {
+        this.setCurrentUser(sanitized);
+      }
+      return { success: true, user: sanitized };
+    }
+
+    return { success: false, error: res.error || 'Erreur mise à jour utilisateur.' };
   },
 
-  // 7. Supprimer un utilisateur (Manageuses & Noah)
+  // 7. Supprimer un utilisateur (Manageuses uniquement côté serveur)
   async deleteUser(id) {
-    const supabase = getSupabase();
-    if (supabase) {
-      try {
-        await Promise.all([
-          supabase.from('users').delete().eq('id', id),
-          supabase.from('monitors').delete().eq('id', id),
-          supabase.from('shifts').delete().eq('monitor_id', id)
-        ]);
-        return { success: true };
-      } catch (err) {
-        console.error('Erreur Supabase deleteUser:', err);
-        return { success: false, error: err.message };
-      }
+    const res = await invokeAuthFunction({ action: 'delete-user', id });
+    if (res.success) {
+      return { success: true };
     }
-    return { success: true };
+    return { success: false, error: res.error || 'Erreur lors de la suppression de l\'utilisateur.' };
   },
 
-  // 8. Réinitialiser le mot de passe
+  // 8. Réinitialiser le mot de passe (Manageuses uniquement côté serveur)
   async resetPassword(id) {
-    return await this.updateUser(id, { resetPassword: true });
+    const res = await invokeAuthFunction({ action: 'reset-password', id });
+    if (res.success) {
+      return { success: true };
+    }
+    return { success: false, error: res.error || 'Erreur lors de la réinitialisation du mot de passe.' };
   }
 };

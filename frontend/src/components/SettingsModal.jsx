@@ -85,13 +85,15 @@ export function SettingsModal({
           });
         }
       } else {
-        // Le moniteur (Noah ou Lucas) peut modifier sa propre couleur et son avatar
         const myProfile = monitorsState.find(m => m.id === currentUser?.id);
         if (myProfile) {
-          await onUpdateMonitor(myProfile.id, {
+          const res = await onUpdateMonitor(myProfile.id, {
             color: myProfile.color,
             avatar: myProfile.avatar
           });
+          if (res && res.success === false) {
+            throw new Error(res.error || 'Erreur lors de la sauvegarde.');
+          }
         }
       }
 
@@ -613,7 +615,7 @@ export function SettingsModal({
             </div>
 
             {/* Profil personnel du moniteur */}
-            {!canManageTeam && (
+            {!isManager && (
               <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/50 space-y-3">
                 <span className="text-xs font-bold text-slate-600 uppercase tracking-wider">
                   Mon Profil & Couleur

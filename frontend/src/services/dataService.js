@@ -1,5 +1,5 @@
 import { getSupabase } from './supabaseClient';
-import { authService, DEFAULT_BASE_USERS } from './authService';
+import { authService } from './authService';
 import { calculateDuration } from '../utils/timeUtils';
 
 const DEFAULT_SETTINGS = {
@@ -140,33 +140,27 @@ export const dataService = {
           supabase.from('settings').select('*').eq('key', 'general').maybeSingle()
         ]);
 
-        if (!monitorsRes.error && monitorsRes.data && monitorsRes.data.length > 0) {
-          const monitors = monitorsRes.data
+        if (!monitorsRes.error) {
+          const monitors = (monitorsRes.data || [])
             .filter(m => !['user-virginie', 'user-kristell'].includes(m.id))
             .map(mapMonitorFromSupabase);
           const settings = settingsRes.data?.value || DEFAULT_SETTINGS;
           return { monitors, settings, source: 'supabase' };
-        } else if (!monitorsRes.error && (!monitorsRes.data || monitorsRes.data.length === 0)) {
-          // Auto-seed table monitors dans Supabase
-          for (const m of DEFAULT_MONITORS) {
-            await supabase.from('monitors').insert({
-              id: m.id,
-              name: m.name,
-              color: m.color,
-              bg_light: m.bgLight,
-              border: m.border,
-              hourly_rate: m.hourlyRate,
-              avatar: m.avatar
-            });
-          }
-          return { monitors: DEFAULT_MONITORS, settings: DEFAULT_SETTINGS, source: 'supabase' };
         }
+
+        console.error('Erreur Supabase getMonitorsAndSettings:', monitorsRes.error);
+        return {
+          monitors: [],
+          settings: settingsRes?.data?.value || DEFAULT_SETTINGS,
+          source: 'supabase'
+        };
       } catch (err) {
         console.error('Erreur Supabase getMonitorsAndSettings:', err);
+        return { monitors: [], settings: DEFAULT_SETTINGS, source: 'supabase' };
       }
     }
 
-    return { monitors: DEFAULT_MONITORS, settings: DEFAULT_SETTINGS, source: 'supabase' };
+    return { monitors: DEFAULT_MONITORS, settings: DEFAULT_SETTINGS, source: 'local' };
   },
 
   // 2. Récupérer les créneaux depuis Supabase
@@ -389,8 +383,10 @@ export const dataService = {
           return { success: true, asfRecord: mapAsfFromSupabase(data) };
         }
         console.error('Erreur Supabase saveAsfRecord:', error);
+        return { success: false, error: error?.message || 'Erreur lors de la sauvegarde ASF.' };
       } catch (err) {
         console.error('Exception Supabase saveAsfRecord:', err);
+        return { success: false, error: err.message || 'Erreur lors de la sauvegarde ASF.' };
       }
     }
 
@@ -453,8 +449,16 @@ export const dataService = {
     const supabase = getSupabase();
     if (supabase) {
       try {
-        await supabase.from('asf_records').delete().eq('id', id);
-      } catch (e) {}
+        const { error } = await supabase.from('asf_records').delete().eq('id', id);
+        if (!error) {
+          return { success: true };
+        }
+        console.error('Erreur Supabase deleteAsfRecord:', error);
+        return { success: false, error: error.message };
+      } catch (err) {
+        console.error('Exception Supabase deleteAsfRecord:', err);
+        return { success: false, error: err.message };
+      }
     }
 
     try {

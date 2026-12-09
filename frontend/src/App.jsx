@@ -17,6 +17,7 @@ import { Loader2 } from 'lucide-react';
 export function App() {
   const {
     currentUser,
+    authLoading,
     setCurrentUser,
     logout,
     monitors,
@@ -62,6 +63,16 @@ export function App() {
     setAsfModalMonitorId(monitorId || null);
     setIsAsfModalOpen(true);
   };
+
+  // Attente de la vérification initiale de session JWT
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center text-slate-200 gap-3">
+        <Loader2 className="w-8 h-8 animate-spin text-blue-500" />
+        <p className="text-sm font-medium text-slate-300">Vérification de la session...</p>
+      </div>
+    );
+  }
 
   // Si l'utilisateur n'est pas connecté, afficher l'écran d'authentification
   if (!currentUser) {

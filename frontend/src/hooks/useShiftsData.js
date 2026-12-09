@@ -8,8 +8,11 @@ export function useShiftsData() {
   const now = new Date();
   const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
-  // État utilisateur connecté
-  const [currentUser, setCurrentUserState] = useState(() => authService.getCurrentUser());
+  // État utilisateur connecté (vérifié au montage via restoreSession si Supabase actif)
+  const [currentUser, setCurrentUserState] = useState(() => (
+    isSupabaseConfigured() ? null : authService.getCurrentUser()
+  ));
+  const [authLoading, setAuthLoading] = useState(() => isSupabaseConfigured());
 
   const [selectedMonth, setSelectedMonth] = useState(currentMonthStr);
   const [selectedMonitorFilter, setSelectedMonitorFilter] = useState('ALL');
@@ -35,9 +38,13 @@ export function useShiftsData() {
     }
   }, []);
 
-  const logout = useCallback(() => {
-    authService.logout();
+  const logout = useCallback(async () => {
+    await authService.logout();
     setCurrentUserState(null);
+    setMonitors([]);
+    setTeamMembers([]);
+    setShifts([]);
+    setAsfRecords([]);
   }, []);
 
   // Charger les moniteurs, l'équipe complète et les paramètres
@@ -252,8 +259,67 @@ export function useShiftsData() {
     };
   }, [monitors, shifts, asfRecords, selectedMonth]);
 
-  // Initialisation et Temps Réel (Supabase ou SSE ou Local)
+  // Restaurer la session JWT au montage et écouter les changements d'authentification Supabase
   useEffect(() => {
+    let active = true;
+    const supabase = getSupabase();
+
+    if (!supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    authService.restoreSession().then((user) => {
+      if (!active) return;
+      setCurrentUserState(user);
+      if (user && user.role === 'monitor') {
+        setActiveUserMonitorId(user.id);
+      }
+      setAuthLoading(false);
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+
+      if (event === 'SIGNED_OUT' || !session) {
+        authService.setCurrentUser(null);
+        setCurrentUserState(null);
+        setMonitors([]);
+        setTeamMembers([]);
+        setShifts([]);
+        setAsfRecords([]);
+      } else if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+        const cached = authService.getCurrentUser();
+        if (cached) {
+          setCurrentUserState(cached);
+          if (cached.role === 'monitor') {
+            setActiveUserMonitorId(cached.id);
+          }
+        } else {
+          authService.restoreSession().then((user) => {
+            if (!active) return;
+            setCurrentUserState(user);
+            if (user && user.role === 'monitor') {
+              setActiveUserMonitorId(user.id);
+            }
+          });
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription?.unsubscribe();
+    };
+  }, []);
+
+  // Initialisation et Temps Réel (uniquement lorsque l'utilisateur est authentifié)
+  useEffect(() => {
+    if (authLoading || !currentUser) {
+      setLoading(false);
+      return;
+    }
+
     refreshAll();
 
     const supabase = getSupabase();
@@ -310,7 +376,7 @@ export function useShiftsData() {
         setIsSynced(true);
       }
     }
-  }, [selectedMonth, selectedMonitorFilter]);
+  }, [authLoading, currentUser?.id, selectedMonth, selectedMonitorFilter]);
 
   // Actions CRUD
   const addShifts = async (shiftsPayload) => {
@@ -333,6 +399,9 @@ export function useShiftsData() {
 
   const updateMonitor = async (id, monitorData) => {
     const res = await dataService.updateMonitor(id, monitorData);
+    if (res?.success && res?.user && id === currentUser?.id) {
+      setCurrentUserState(res.user);
+    }
     await refreshAll();
     return res;
   };
@@ -380,12 +449,20 @@ export function useShiftsData() {
   };
 
   const saveAsfRecord = async (record) => {
+    const isManager = currentUser?.isManager || currentUser?.role === 'manager';
+    if (!isManager) {
+      return { success: false, error: 'Seules les manageuses peuvent déclarer ou modifier une ASF.' };
+    }
     const res = await dataService.saveAsfRecord(record);
     await fetchAsfRecords();
     return res;
   };
 
   const deleteAsfRecord = async (id) => {
+    const isManager = currentUser?.isManager || currentUser?.role === 'manager';
+    if (!isManager) {
+      return { success: false, error: 'Seules les manageuses peuvent supprimer une ASF.' };
+    }
     const res = await dataService.deleteAsfRecord(id);
     await fetchAsfRecords();
     return res;
@@ -393,6 +470,7 @@ export function useShiftsData() {
 
   return {
     currentUser,
+    authLoading,
     setCurrentUser,
     logout,
     monitors,
